@@ -1,12 +1,10 @@
 name: WordPress API Proxy
 
 on:
-  repository_dispatch:
-    types: [wp-api-call]
   workflow_dispatch:
     inputs:
       endpoint:
-        description: 'API Endpoint (ex: /info, /products, /custom-css)'
+        description: 'API Endpoint'
         required: true
         default: '/info'
       method:
@@ -18,7 +16,7 @@ on:
           - GET
           - POST
       payload:
-        description: 'JSON Payload (for POST requests)'
+        description: 'JSON Payload (for POST)'
         required: false
         default: '{}'
 
@@ -30,50 +28,53 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       
-      - name: Call WordPress API
-        id: api_call
+      - name: Debug - Check secrets exist
         run: |
-          ENDPOINT="${{ github.event.inputs.endpoint || github.event.client_payload.endpoint }}"
-          METHOD="${{ github.event.inputs.method || github.event.client_payload.method || 'GET' }}"
-          PAYLOAD='${{ github.event.inputs.payload || github.event.client_payload.payload || '{}' }}'
+          if [ -z "${{ secrets.WP_URL }}" ]; then
+            echo "❌ ERROR: WP_URL secret is not set!"
+            exit 1
+          fi
+          if [ -z "${{ secrets.WP_API_KEY }}" ]; then
+            echo "❌ ERROR: WP_API_KEY secret is not set!"
+            exit 1
+          fi
+          echo "✅ Secrets are configured"
           
-          echo "🔗 Calling: ${{ secrets.WP_URL }}/wp-json/claude-ai/v1${ENDPOINT}"
-          echo "📡 Method: ${METHOD}"
+      - name: Call WordPress API
+        run: |
+          echo "🔗 Endpoint: ${{ github.event.inputs.endpoint }}"
+          echo "📡 Method: ${{ github.event.inputs.method }}"
           
-          if [ "$METHOD" = "GET" ]; then
-            RESPONSE=$(curl -s -X GET "${{ secrets.WP_URL }}/wp-json/claude-ai/v1${ENDPOINT}" \
-              -H "X-Claude-API-Key: ${{ secrets.WP_API_KEY }}" \
-              -H "Content-Type: application/json")
-          else
-            RESPONSE=$(curl -s -X POST "${{ secrets.WP_URL }}/wp-json/claude-ai/v1${ENDPOINT}" \
+          URL="${{ secrets.WP_URL }}/wp-json/claude-ai/v1${{ github.event.inputs.endpoint }}"
+          
+          echo "🌐 Testing connection..."
+          
+          if [ "${{ github.event.inputs.method }}" = "GET" ]; then
+            curl -v -X GET "$URL" \
               -H "X-Claude-API-Key: ${{ secrets.WP_API_KEY }}" \
               -H "Content-Type: application/json" \
-              -d "${PAYLOAD}")
+              -o response.json \
+              --max-time 30
+          else
+            curl -v -X POST "$URL" \
+              -H "X-Claude-API-Key: ${{ secrets.WP_API_KEY }}" \
+              -H "Content-Type: application/json" \
+              -d '${{ github.event.inputs.payload }}' \
+              -o response.json \
+              --max-time 30
           fi
           
+          echo ""
           echo "📦 Response:"
-          echo "$RESPONSE" | jq . 2>/dev/null || echo "$RESPONSE"
+          cat response.json | jq . 2>/dev/null || cat response.json
           
-          # Save to file
-          echo "$RESPONSE" > response.json
-          
-      - name: Upload Response
-        uses: actions/upload-artifact@v4
-        with:
-          name: api-response
-          path: response.json
-          retention-days: 1
-      
-      - name: Update response file in repo
+      - name: Save response
+        if: always()
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-          
           mkdir -p responses
-          TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-          cp response.json "responses/response_${TIMESTAMP}.json"
-          cp response.json "responses/latest.json"
-          
+          cp response.json responses/latest.json 2>/dev/null || echo '{"error":"no response"}' > responses/latest.json
           git add responses/
-          git commit -m "API Response: ${{ github.event.inputs.endpoint || github.event.client_payload.endpoint }}" || echo "No changes"
-          git push || echo "Nothing to push"
+          git commit -m "Response: ${{ github.event.inputs.endpoint }}" || echo "No changes"
+          git push || echo "Push failed"
