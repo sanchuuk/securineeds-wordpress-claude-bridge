@@ -1,0 +1,79 @@
+name: WordPress API Proxy
+
+on:
+  repository_dispatch:
+    types: [wp-api-call]
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        description: 'API Endpoint (ex: /info, /products, /custom-css)'
+        required: true
+        default: '/info'
+      method:
+        description: 'HTTP Method'
+        required: true
+        default: 'GET'
+        type: choice
+        options:
+          - GET
+          - POST
+      payload:
+        description: 'JSON Payload (for POST requests)'
+        required: false
+        default: '{}'
+
+jobs:
+  call-wordpress-api:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      
+      - name: Call WordPress API
+        id: api_call
+        run: |
+          ENDPOINT="${{ github.event.inputs.endpoint || github.event.client_payload.endpoint }}"
+          METHOD="${{ github.event.inputs.method || github.event.client_payload.method || 'GET' }}"
+          PAYLOAD='${{ github.event.inputs.payload || github.event.client_payload.payload || '{}' }}'
+          
+          echo "🔗 Calling: ${{ secrets.WP_URL }}/wp-json/claude-ai/v1${ENDPOINT}"
+          echo "📡 Method: ${METHOD}"
+          
+          if [ "$METHOD" = "GET" ]; then
+            RESPONSE=$(curl -s -X GET "${{ secrets.WP_URL }}/wp-json/claude-ai/v1${ENDPOINT}" \
+              -H "X-Claude-API-Key: ${{ secrets.WP_API_KEY }}" \
+              -H "Content-Type: application/json")
+          else
+            RESPONSE=$(curl -s -X POST "${{ secrets.WP_URL }}/wp-json/claude-ai/v1${ENDPOINT}" \
+              -H "X-Claude-API-Key: ${{ secrets.WP_API_KEY }}" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}")
+          fi
+          
+          echo "📦 Response:"
+          echo "$RESPONSE" | jq . 2>/dev/null || echo "$RESPONSE"
+          
+          # Save to file
+          echo "$RESPONSE" > response.json
+          
+      - name: Upload Response
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-response
+          path: response.json
+          retention-days: 1
+      
+      - name: Update response file in repo
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          
+          mkdir -p responses
+          TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+          cp response.json "responses/response_${TIMESTAMP}.json"
+          cp response.json "responses/latest.json"
+          
+          git add responses/
+          git commit -m "API Response: ${{ github.event.inputs.endpoint || github.event.client_payload.endpoint }}" || echo "No changes"
+          git push || echo "Nothing to push"
